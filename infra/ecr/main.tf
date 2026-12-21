@@ -27,7 +27,7 @@ locals {
 resource "aws_ecr_repository" "captcha_demo" {
   name                 = local.name
   force_delete         = false
-  image_tag_mutability = "MUTABLE"
+  image_tag_mutability = "IMMUTABLE"
   tags                 = var.adopt_existing ? {} : local.standard_tags
 
   encryption_configuration {
