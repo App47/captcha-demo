@@ -1,0 +1,65 @@
+name: Manage captcha-demo ECR
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Adopt the existing repository or manage the repository after adoption'
+        type: choice
+        options: [adopt, manage]
+        default: adopt
+      apply:
+        description: 'Apply the reviewed plan for this mode'
+        type: boolean
+        default: false
+
+concurrency:
+  group: captcha-demo-ecr
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  terraform:
+    if: github.repository == 'App47/captcha-demo' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: infra/ecr
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_INPUT: 'false'
+      TF_VAR_adopt_existing: ${{ inputs.mode == 'adopt' }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.CAPTCHA_DEMO_ECR_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+
+      - name: Plan the ECR changes
+        run: |
+          set -euo pipefail
+          terraform init
+          terraform validate
+          terraform plan -lock-timeout=2m -out=tfplan
+          if [[ "$TF_VAR_adopt_existing" == true ]]; then
+            terraform show -json tfplan | jq -e '
+              all(.resource_changes[]?; .mode != "managed" or .change.actions == ["no-op"])
+            ' || { echo '::error::Adoption must only import existing resources.'; exit 1; }
+          fi
+
+      - name: Apply the ECR plan
+        if: inputs.apply
+        run: terraform apply -lock-timeout=2m tfplan
