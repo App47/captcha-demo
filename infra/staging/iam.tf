@@ -12,6 +12,7 @@ resource "aws_iam_policy" "ecs_exec_read_rails_master_key" {
   description = "Allow ECS task execution role to read Rails master key from SSM Parameter Store"
 
   tags = {
+    Name = local.rails_master_key_policy_name
     Role = "rails-master-key"
   }
   policy = jsonencode({
@@ -53,6 +54,7 @@ resource "aws_iam_role" "ecs_task" {
   name = local.ecs_task_name
 
   tags = {
+    Name = local.ecs_task_name
     Role = "task-role"
   }
 
@@ -73,6 +75,7 @@ resource "aws_iam_role" "ecs_task_execution" {
   name = local.ecs_task_execution
 
   tags = {
+    Name = local.ecs_task_execution
     Role = "execution-role"
   }
 

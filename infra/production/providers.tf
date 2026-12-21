@@ -12,12 +12,12 @@ terraform {
 provider "aws" {
   region = var.aws_region
 
-  # Optional: default tags on all resources
   default_tags {
     tags = {
       Project     = "captcha-demo"
       Environment = var.env_name
       ManagedBy   = "Terraform"
+      Repository  = "App47/captcha-demo"
     }
   }
 }

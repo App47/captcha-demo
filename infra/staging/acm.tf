@@ -3,6 +3,10 @@ resource "aws_acm_certificate" "captcha_demo" {
   domain_name       = var.fqdn_name
   validation_method = "DNS"
 
+  tags = {
+    Name = var.fqdn_name
+  }
+
   lifecycle {
     create_before_destroy = true
   }

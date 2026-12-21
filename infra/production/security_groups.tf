@@ -4,6 +4,7 @@ resource "aws_security_group" "ecs_service" {
   vpc_id      = var.vpc_id
 
   tags = {
+    Name = local.svc_sg_name
     Role = "ecs-sg"
   }
 

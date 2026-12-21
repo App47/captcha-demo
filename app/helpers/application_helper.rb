@@ -5,10 +5,4 @@ module ApplicationHelper
   def cdn_url(path)
     URI.join(Rails.application.credentials.cdn_url, path).to_s
   end
-
-  def env_var(key, default = nil)
-    ENV[key.to_s].presence || default
-  rescue StandardError
-    default
-  end
 end
