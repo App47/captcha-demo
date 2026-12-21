@@ -6,9 +6,11 @@ numeric version components. `26.1.0.0` lives at
 [`release_notes/2026/1/0/0.md`](../release_notes/2026/1/0/0.md).
 
 Begin each note with YAML front matter between `---` delimiters. Follow it
-with a title and two sections named `Summary` and `Details`. Write a short
-summary and one customer-readable bullet per change. Show story numbers in
-plain text and put source references in the front matter.
+with a title and two sections named `Summary` and `Details`. Cover changes
+since the immediately preceding version, even when that version only reached
+staging. Write a short summary and one customer-readable bullet per change.
+Show story numbers in plain text and put source references for those changes
+in the front matter.
 
 | Field | Format |
 | --- | --- |
