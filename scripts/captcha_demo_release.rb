@@ -34,14 +34,11 @@ class CaptchaDemoRelease
       abort "VERSION #{version} is reserved for a different staging run or image."
     end
 
-    current_digest = ecr_version_digest
-    if current_digest && (!deployment || current_digest != release.fetch('digest'))
-      abort "ECR already has a different or unrecorded image for VERSION #{version}."
-    end
-
+    digest = release.fetch('digest')
+    published_digest = matching_published_digest(deployment, digest)
     # Reserve the verified digest first so a failed publishing job can resume.
     deployment ||= create_deployment('staging', release.merge('staged_at' => utc_now))
-    publish_tag(release.fetch('digest')) unless current_digest
+    publish_tag(digest) unless published_digest
     record_success(deployment)
   end
 
@@ -84,8 +81,8 @@ class CaptchaDemoRelease
 
   def verify_version_changed
     before = ENV.fetch('PREVIOUS_COMMIT')
-    return if command_output('git', 'ls-tree', before, '--', 'VERSION').empty?
-    return if command_output('git', 'show', "#{before}:VERSION").delete_suffix("\n") != version
+    return if git_output('ls-tree', before, '--', 'VERSION').empty?
+    return if git_output('show', "#{before}:VERSION").delete_suffix("\n") != version
 
     abort "VERSION #{version} must change on each release to main."
   end
@@ -98,12 +95,18 @@ class CaptchaDemoRelease
   end
 
   def release_payload(deployment)
-    release = deployment.fetch('payload')
-    release = JSON.parse(release) if release.is_a?(String)
-    unless release.is_a?(Hash) && release['version'] == version && release['commit'] == deployment['sha'] &&
-           GIT_SHA.match?(release['commit'].to_s) && GIT_SHA.match?(release['tree'].to_s) &&
-           release['run_id'].is_a?(Integer) && release['run_id'].positive?
-      abort "The staging record does not identify a valid release for VERSION #{version}."
+    release = deployment_payload(deployment)
+    unless release.is_a?(Hash) && release.values_at('version', 'commit') == [version, deployment['sha']]
+      abort "The staging record does not identify VERSION #{version} and its source commit."
+    end
+
+    unless release.values_at('commit', 'tree').all? { |value| GIT_SHA.match?(value.to_s) }
+      abort "The staging record has an invalid source commit or tree for VERSION #{version}."
+    end
+
+    run_id = release['run_id']
+    unless run_id.is_a?(Integer) && run_id.positive?
+      abort "The staging record has an invalid run ID for VERSION #{version}."
     end
 
     digest!(release['digest'])
@@ -112,38 +115,58 @@ class CaptchaDemoRelease
 
   def verify_staging_run(deployment, release)
     run_id = release.fetch('run_id')
+    attempt = successful_staging_attempt(deployment, run_id)
+    run = github_api("#{github_repo}/actions/runs/#{run_id}/attempts/#{attempt}")
+    expected = {
+      'id' => run_id, 'run_attempt' => attempt, 'status' => 'completed',
+      'conclusion' => 'success', 'head_sha' => release.fetch('commit')
+    }
+    return if run.slice(*expected.keys) == expected &&
+              run['path'].to_s.split('@', 2).first == '.github/workflows/staging.yml' &&
+              run.dig('head_repository', 'id') == Integer(ENV.fetch('GITHUB_REPOSITORY_ID')) &&
+              STAGING_BRANCH.match?(run['head_branch'].to_s) && %w[push workflow_dispatch].include?(run['event'])
+
+    abort "VERSION #{version} has no successful staging run for the recorded commit."
+  end
+
+  def successful_staging_attempt(deployment, run_id)
     status = github_list(status_endpoint(deployment)).max_by { |entry| entry.fetch('id') }
     attempt_url = %r{\A#{Regexp.escape(run_url(run_id))}/attempts/([1-9][0-9]*)\z}
     attempt = attempt_url.match(status&.fetch('log_url', '').to_s)
-    abort "VERSION #{version} has no successful staging publication." unless status&.fetch('state') == 'success' && attempt
+    return Integer(attempt[1]) if status&.fetch('state') == 'success' && attempt
 
-    run = command_json('gh', 'api', "#{github_repo}/actions/runs/#{run_id}/attempts/#{attempt[1]}")
-    unless run['id'] == run_id && run['run_attempt'] == Integer(attempt[1]) &&
-           run['path'].to_s.split('@', 2).first == '.github/workflows/staging.yml' &&
-           run.dig('head_repository', 'id') == Integer(ENV.fetch('GITHUB_REPOSITORY_ID')) &&
-           STAGING_BRANCH.match?(run['head_branch'].to_s) && %w[push workflow_dispatch].include?(run['event']) &&
-           run['status'] == 'completed' && run['conclusion'] == 'success' && run['head_sha'] == release['commit']
-      abort "VERSION #{version} has no successful staging run for the recorded commit."
-    end
+    abort "VERSION #{version} has no successful staging publication."
   end
 
   def verify_source(release)
     sha = release.fetch('commit')
-    commit = command_json('gh', 'api', "#{github_repo}/git/commits/#{sha}")
+    commit = github_api("#{github_repo}/git/commits/#{sha}")
     return if commit['sha'] == sha && commit.dig('tree', 'sha') == release.fetch('tree') && release['tree'] == source_tree
 
     abort "VERSION #{version} was staged from a different source tree than main. Stage a new version."
+  end
+
+  def matching_published_digest(deployment, expected_digest)
+    published_digest = ecr_version_digest
+    return unless published_digest
+    return published_digest if deployment && published_digest == expected_digest
+
+    abort "ECR already has a different or unrecorded image for VERSION #{version}."
   end
 
   def ecr_version_digest
     result = ecr('batch-get-image', '--image-ids', "imageTag=#{version}")
     images = result.fetch('images')
     failures = result.fetch('failures', [])
-    if images.one? && failures.empty? && images.first.dig('imageId', 'imageTag') == version
-      return digest!(images.first.dig('imageId', 'imageDigest'))
+
+    case [images.length, failures.length]
+    when [1, 0]
+      image = images.first
+      return digest!(image.dig('imageId', 'imageDigest')) if image.dig('imageId', 'imageTag') == version
+    when [0, 1]
+      failure = failures.first
+      return if failure['failureCode'] == 'ImageNotFound' && failure.dig('imageId', 'imageTag') == version
     end
-    return if images.empty? && failures.one? && failures.first['failureCode'] == 'ImageNotFound' &&
-              failures.first.dig('imageId', 'imageTag') == version
 
     abort "Could not verify the ECR tag for VERSION #{version}."
   end
@@ -169,11 +192,14 @@ class CaptchaDemoRelease
       'ref' => ref, 'task' => "captcha-demo-release-#{version}", 'environment' => environment,
       'auto_merge' => false, 'required_contexts' => [], 'payload' => release
     })
-    payload = deployment.fetch('payload')
-    payload = JSON.parse(payload) if payload.is_a?(String)
-    return deployment if deployment['sha'] == ref && payload == release
+    return deployment if deployment['sha'] == ref && deployment_payload(deployment) == release
 
     abort "GitHub did not persist the #{environment} deployment for VERSION #{version}."
+  end
+
+  def deployment_payload(deployment)
+    payload = deployment.fetch('payload')
+    payload.is_a?(String) ? JSON.parse(payload) : payload
   end
 
   def record_success(deployment)
@@ -197,15 +223,20 @@ class CaptchaDemoRelease
   end
 
   def github_list(endpoint)
-    command_json('gh', 'api', '--paginate', '--slurp', "#{github_repo}/#{endpoint}").flatten(1)
+    github_api('--paginate', '--slurp', "#{github_repo}/#{endpoint}").flatten(1)
   end
 
   def github_post(endpoint, payload)
-    command_json('gh', 'api', '--method', 'POST', "#{github_repo}/#{endpoint}", '--input', '-', stdin_data: JSON.generate(payload))
+    github_api('--method', 'POST', "#{github_repo}/#{endpoint}", '--input', '-', stdin_data: JSON.generate(payload))
+  end
+
+  def github_api(*arguments, **options)
+    json_response('GitHub API', Open3.capture2('gh', 'api', *arguments, **options))
   end
 
   def ecr(operation, *args)
-    command_json('aws', 'ecr', operation, '--repository-name', ENV.fetch('ECR_REPOSITORY'), '--output', 'json', *args)
+    result = Open3.capture2('aws', 'ecr', operation, '--repository-name', ENV.fetch('ECR_REPOSITORY'), '--output', 'json', *args)
+    json_response("ECR #{operation}", result)
   end
 
   def digest!(value)
@@ -215,22 +246,26 @@ class CaptchaDemoRelease
   end
 
   def source_tree
-    command_output('git', 'rev-parse', 'HEAD^{tree}').strip
+    git_output('rev-parse', 'HEAD^{tree}').strip
   end
 
   def utc_now
     Time.now.utc.iso8601
   end
 
-  def command_json(*command, **options)
-    JSON.parse(command_output(*command, **options))
-  rescue JSON::ParserError
-    abort "#{command.first(3).join(' ')} returned invalid JSON."
+  def git_output(operation, *arguments)
+    checked_output("git #{operation}", Open3.capture2('git', operation, *arguments))
   end
 
-  def command_output(*command, **options)
-    output, status = Open3.capture2(*command, **options)
-    abort "#{command.first(3).join(' ')} failed." unless status.success?
+  def json_response(description, result)
+    JSON.parse(checked_output(description, result))
+  rescue JSON::ParserError
+    abort "#{description} returned invalid JSON."
+  end
+
+  def checked_output(description, result)
+    output, status = result
+    abort "#{description} failed." unless status.success?
 
     output
   end
