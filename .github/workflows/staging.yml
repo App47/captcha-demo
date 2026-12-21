@@ -61,7 +61,7 @@ jobs:
           role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/app47/github/gha-captcha-demo-staging
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Verify VERSION is available
+      - name: Check the release version and candidate in ECR
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -69,23 +69,41 @@ jobs:
 
       - uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build and push the candidate
+      - name: Build or reuse the candidate
         id: image
         env:
           VERSION_TAG: ${{ steps.release.outputs.version }}
+          CANDIDATE_TAG: ${{ steps.release.outputs.candidate_tag }}
+          CANDIDATE_DIGEST: ${{ steps.release.outputs.candidate_digest }}
         run: |
           set -euo pipefail
-          tag="candidate-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          image="$ECR_REGISTRY/$ECR_REPOSITORY:$tag"
-          built_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
-          docker build --platform linux/amd64 --provenance=false \
-            --label "org.opencontainers.image.version=$VERSION_TAG" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --label "org.opencontainers.image.created=$built_at" \
-            --tag "$image" .
-          docker push "$image"
-          digest=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
-            --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)
+          repository="$ECR_REGISTRY/$ECR_REPOSITORY"
+          digest="$CANDIDATE_DIGEST"
+          if [[ -n "$digest" ]]; then
+            image="$repository@$digest"
+            docker pull --platform linux/amd64 "$image"
+            if ! built_at=$(docker image inspect --format '{{json .Config.Labels}}' "$image" |
+              jq -er --arg version "$VERSION_TAG" --arg commit "$GITHUB_SHA" '
+                select(.["org.opencontainers.image.version"] == $version and
+                       .["org.opencontainers.image.revision"] == $commit) |
+                .["org.opencontainers.image.created"] | strings | fromdateiso8601 | todateiso8601
+              '); then
+              echo "::error::ECR already has a candidate for VERSION $VERSION_TAG with different or invalid build metadata."
+              exit 1
+            fi
+            printf 'Reusing the existing candidate for VERSION %s.\n' "$VERSION_TAG"
+          else
+            image="$repository:$CANDIDATE_TAG"
+            built_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
+            docker build --platform linux/amd64 --provenance=false \
+              --label "org.opencontainers.image.version=$VERSION_TAG" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.created=$built_at" \
+              --tag "$image" .
+            docker push "$image"
+            digest=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+              --image-ids "imageTag=$CANDIDATE_TAG" --query 'imageDetails[0].imageDigest' --output text)
+          fi
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           printf 'digest=%s\nbuilt_at=%s\n' "$digest" "$built_at" >> "$GITHUB_OUTPUT"
 

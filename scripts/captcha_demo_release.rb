@@ -13,11 +13,12 @@ class CaptchaDemoRelease
   IMAGE_DIGEST = /\Asha256:[a-f0-9]{64}\z/
 
   def check_version
-    if staging_deployment || ecr_version_digest
+    if staging_deployment || ecr_tag_digest(version)
       abort "VERSION #{version} is already reserved. Retry a failed publishing job or bump VERSION."
     end
 
-    write_outputs('version' => version)
+    tag = candidate_tag
+    write_outputs('version' => version, 'candidate_tag' => tag, 'candidate_digest' => ecr_tag_digest(tag))
   end
 
   def publish_staging
@@ -35,6 +36,10 @@ class CaptchaDemoRelease
     end
 
     digest = release.fetch('digest')
+    unless ecr_tag_digest(candidate_tag) == digest
+      abort "The candidate tag for VERSION #{version} does not match the staged digest."
+    end
+
     published_digest = matching_published_digest(deployment, digest)
     # Reserve the verified digest first so a failed publishing job can resume.
     deployment ||= create_deployment('staging', release.merge('staged_at' => utc_now))
@@ -48,7 +53,7 @@ class CaptchaDemoRelease
     release = release_payload(deployment)
     verify_staging_run(deployment, release)
     verify_source(release)
-    unless ecr_version_digest == release.fetch('digest')
+    unless ecr_tag_digest(version) == release.fetch('digest')
       abort "The ECR tag for VERSION #{version} does not match the staged digest."
     end
 
@@ -79,8 +84,16 @@ class CaptchaDemoRelease
     abort 'Add a root VERSION file before deploying.'
   end
 
+  def candidate_tag
+    tag = "candidate-#{version}"
+    abort 'VERSION is too long for the ECR candidate tag.' if tag.length > 128
+
+    tag
+  end
+
   def verify_version_changed
     before = ENV.fetch('PREVIOUS_COMMIT')
+    abort 'Expected the previous main commit SHA.' unless GIT_SHA.match?(before)
     return if git_output('ls-tree', before, '--', 'VERSION').empty?
     return if git_output('show', "#{before}:VERSION").delete_suffix("\n") != version
 
@@ -147,28 +160,28 @@ class CaptchaDemoRelease
   end
 
   def matching_published_digest(deployment, expected_digest)
-    published_digest = ecr_version_digest
+    published_digest = ecr_tag_digest(version)
     return unless published_digest
     return published_digest if deployment && published_digest == expected_digest
 
     abort "ECR already has a different or unrecorded image for VERSION #{version}."
   end
 
-  def ecr_version_digest
-    result = ecr('batch-get-image', '--image-ids', "imageTag=#{version}")
+  def ecr_tag_digest(tag)
+    result = ecr('batch-get-image', '--image-ids', "imageTag=#{tag}")
     images = result.fetch('images')
     failures = result.fetch('failures', [])
 
     case [images.length, failures.length]
     when [1, 0]
       image = images.first
-      return digest!(image.dig('imageId', 'imageDigest')) if image.dig('imageId', 'imageTag') == version
+      return digest!(image.dig('imageId', 'imageDigest')) if image.dig('imageId', 'imageTag') == tag
     when [0, 1]
       failure = failures.first
-      return if failure['failureCode'] == 'ImageNotFound' && failure.dig('imageId', 'imageTag') == version
+      return if failure['failureCode'] == 'ImageNotFound' && failure.dig('imageId', 'imageTag') == tag
     end
 
-    abort "Could not verify the ECR tag for VERSION #{version}."
+    abort "Could not verify ECR tag #{tag}."
   end
 
   def publish_tag(digest)
@@ -231,11 +244,13 @@ class CaptchaDemoRelease
   end
 
   def github_api(*arguments, **options)
-    json_response('GitHub API', Open3.capture2('gh', 'api', *arguments, **options))
+    result = Open3.capture2('gh', 'api', '--header', 'Accept: application/vnd.github+json', *arguments, **options)
+    json_response('GitHub API', result)
   end
 
   def ecr(operation, *args)
-    result = Open3.capture2('aws', 'ecr', operation, '--repository-name', ENV.fetch('ECR_REPOSITORY'), '--output', 'json', *args)
+    result = Open3.capture2('aws', '--no-cli-pager', 'ecr', operation,
+                            '--repository-name', ENV.fetch('ECR_REPOSITORY'), '--output', 'json', *args)
     json_response("ECR #{operation}", result)
   end
 
@@ -254,7 +269,8 @@ class CaptchaDemoRelease
   end
 
   def git_output(operation, *arguments)
-    checked_output("git #{operation}", Open3.capture2('git', operation, *arguments))
+    result = Open3.capture2('git', '--no-pager', '--no-replace-objects', operation, *arguments)
+    checked_output("git #{operation}", result)
   end
 
   def json_response(description, result)
