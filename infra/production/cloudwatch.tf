@@ -3,6 +3,7 @@ resource "aws_cloudwatch_log_group" "captcha_demo" {
   retention_in_days = 7
 
   tags = {
+    Name = local.log_group_name
     Role = "logs"
   }
 }

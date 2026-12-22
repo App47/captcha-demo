@@ -3,6 +3,7 @@ resource "aws_ecs_cluster" "captcha_demo" {
   name = local.cluster_name
 
   tags = {
+    Name = local.cluster_name
     Role = "cluster"
   }
 }
@@ -11,12 +12,13 @@ resource "aws_ecs_task_definition" "captcha_demo" {
   family                   = local.task_family
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
-  cpu                      = "512"
-  memory                   = "1024"
+  cpu                      = "256"
+  memory                   = "512"
   execution_role_arn       = aws_iam_role.ecs_task_execution.arn
   task_role_arn            = aws_iam_role.ecs_task.arn
 
   tags = {
+    Name = local.task_family
     Role = "task"
   }
 
@@ -58,20 +60,16 @@ resource "aws_ecs_service" "captcha_demo" {
   cluster                = aws_ecs_cluster.captcha_demo.id
   task_definition        = aws_ecs_task_definition.captcha_demo.arn
   enable_execute_command = true
+  force_new_deployment   = true
   propagate_tags         = "SERVICE"
 
   tags = {
+    Name = local.service_name
     Role = "service"
   }
 
   capacity_provider_strategy {
     capacity_provider = "FARGATE_SPOT"
-    weight            = 10
-    base              = 0
-  }
-
-  capacity_provider_strategy {
-    capacity_provider = "FARGATE"
     weight            = 1
     base              = 0
   }

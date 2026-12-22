@@ -47,7 +47,8 @@ the demo's browser challenge and server-side validation flow.
   A deployment branch must match both the push filters in
   `.github/workflows/staging.yml` and the staging role's GitHub OIDC trust
   policy in `App47/aws-config`.
-- The manual production workflow promotes an existing image.
+- The production workflow promotes the verified staging digest on `main`.
+  Run it manually on `main` to retry the current release.
 - After a runtime change deploys to staging, open `/demo` on
   `captcha-demo.app47.net`, complete the widget challenge, and submit the form.
   Confirm the success page and check the Ruby version in the running ECS task's

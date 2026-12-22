@@ -7,6 +7,7 @@ resource "aws_lb_target_group" "captcha_demo" {
   target_type = "ip"
 
   tags = {
+    Name = local.tg_name
     Role = "tg"
   }
 
@@ -27,6 +28,7 @@ resource "aws_lb_listener_rule" "captcha_demo_host" {
   priority     = 45 # choose a unique priority across all rules on the listener
 
   tags = {
+    Name = "${local.name_prefix}-listener-rule"
     Role = "listener-rule"
   }
 

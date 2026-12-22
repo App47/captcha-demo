@@ -2,7 +2,9 @@
 
 Rails example of the App47 Captcha service, shown as a password-reset form.
 
-The page loads the captcha widget from the CDN. The server signs an ES256 JWT to start the challenge, then signs a second JWT to validate the token the widget returns. A working copy of each step is in this repo:
+The page loads the captcha widget from the CDN. The server signs an ES256 JWT
+to start the challenge, then signs a second JWT to validate the token the
+widget returns. A working copy of each step is in this repo:
 
 * Widget markup: [app/views/demos/show.html.erb](app/views/demos/show.html.erb)
 * Widget script: [app/views/layouts/application.html.erb](app/views/layouts/application.html.erb)
@@ -12,7 +14,9 @@ The page loads the captcha widget from the CDN. The server signs an ES256 JWT to
 
 ## Credentials
 
-Rails credentials hold the API location and the signing key. `jwt.api_url` needs a trailing slash, because the client appends `nonce` and `validate` directly.
+Rails credentials hold the API location and the signing key. `jwt.api_url`
+needs a trailing slash, because the client appends `nonce` and `validate`
+directly.
 
 ```yaml
 jwt:
@@ -27,7 +31,8 @@ jwt:
 cdn_url: https://your-cdn.example/
 ```
 
-The private key is an EC key on P-256. The widget script and stylesheet are loaded from `cdn_url` as `widget.min.js` and `widget.min.css`.
+The private key is an EC key on P-256. The widget script and stylesheet are
+loaded from `cdn_url` as `widget.min.js` and `widget.min.css`.
 
 ## Browser setup
 
@@ -37,7 +42,9 @@ Load the widget script on the page:
 <script src="https://your-cdn.example/widget.min.js"></script>
 ```
 
-Put the widget in the form. The server passes a JWT that already contains the nonce (see below). The widget writes the solved token and the nonce into the hidden fields named here.
+Put the widget in the form. The server passes a JWT that already contains the
+nonce (see below). The widget writes the solved token and the nonce into the
+hidden fields named here.
 
 ```html
 <cap-widget id="cap"
@@ -49,18 +56,31 @@ Put the widget in the form. The server passes a JWT that already contains the no
 </cap-widget>
 ```
 
-On submit, the form sends `cap_token` and `cap_nonce` with the rest of the fields. This demo also sends `email`.
+On submit, the form sends `cap_token` and `cap_nonce` with the rest of the
+fields. This demo also sends `email`.
 
 ## Server flow
 
-Every call is a `GET` with `Authorization: Bearer <jwt>`. The JWT uses `ES256`. The header carries `kid`. The payload always includes `iss`, `aud`, and `iat` from the credentials above.
+Every call is a `GET` with `Authorization: Bearer <jwt>`. The JWT uses `ES256`.
+The header carries `kid`. The payload always includes `iss`, `aud`, and `iat`
+from the credentials above.
 
-1. Sign a JWT with only those default claims and `GET {api_url}nonce`. The JSON body contains `nonce`.
+1. Sign a JWT with only those default claims and `GET {api_url}nonce`. The JSON
+   body contains `nonce`.
 2. Sign a second JWT that adds `nonce`, and pass that token to the widget as `data-cap-jwt-token`.
-3. When the form is submitted, require the nonce and the token. Sign a third JWT that adds both `token` and `nonce`, and `GET {api_url}validate`.
+3. When the form is submitted, require the nonce and the token. Sign a third
+   JWT that adds both `token` and `nonce`, and `GET {api_url}validate`.
 4. HTTP 204 means the captcha is valid. Any other status is a failure.
 
-`CaptchaClient#fetch_nonce` and `CaptchaClient#verify_reset!` are the reference for steps 1 and 3.
+`CaptchaClient#fetch_nonce` and `CaptchaClient#verify_reset!` are the reference
+for steps 1 and 3.
+
+## Operations
+
+* [Releases and deployments](docs/RELEASES.md)
+* [Release notes format](docs/RELEASE_NOTES.md)
+* [AWS tagging](docs/AWS_TAGGING.md)
+* [ECR ownership](infra/ecr/README.md)
 
 ## HTTPS certificates
 

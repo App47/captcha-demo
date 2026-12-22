@@ -9,6 +9,8 @@ node_modules
 .bundle
 coverage
 vendor/bundle
+config/master.key
+config/credentials/*.key
 storage/*
 public/assets
 public/packs

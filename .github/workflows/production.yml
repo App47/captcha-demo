@@ -1,74 +1,80 @@
 name: Deploy production to AWS
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      source_tag:
-        description: 'Source image tag to promote (e.g., latest)'
-        required: false
-      sha_digest:
-        description: 'Optional: image digest to promote (sha256:...) — takes precedence over source_tag'
-        required: false
-      version_tag:
-        description: 'Production version tag to create (e.g., R20250908)'
-        required: true
+
+concurrency:
+  group: captcha-demo-production
+  cancel-in-progress: false
 
 permissions:
   contents: read
-  id-token: write
 
 env:
   AWS_REGION: us-east-1
-  AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
   ECR_REPOSITORY: app47/captcha-demo
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  TF_IN_AUTOMATION: 'true'
 
 jobs:
   deploy:
-    name: Build, push, and apply Terraform
+    name: Promote the staged release
+    if: github.repository == 'App47/captcha-demo' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
+    permissions:
+      actions: read
+      contents: read
+      deployments: write
+      id-token: write
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set IMAGE_URI
-        run: echo "IMAGE_URI=${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPOSITORY}:${{ github.event.inputs.version_tag }}" >> "$GITHUB_ENV"
+      - uses: ruby/setup-ruby@v1
 
-      - name: Set up AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v6
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/app47/github/gha-captcha-demo-production
-          aws-region: us-east-1
+          aws-region: ${{ env.AWS_REGION }}
 
-      - name: Login to Amazon ECR
-        uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Tag prod image
+      - name: Verify the staged source tree and ECR digest
+        id: release
         env:
-          SOURCE_TAG: ${{ github.event.inputs.source_tag }}
-          SHA_DIGEST: ${{ github.event.inputs.sha_digest }}
-          RELEASE_TAG: ${{ github.event.inputs.version_tag }}
-        run: scripts/ecr_tag_image.sh
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_COMMIT: ${{ github.event.before }}
+        run: ruby scripts/captcha_demo_release.rb verify-staging
 
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v4
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
 
-      - name: Terraform init
-        working-directory: infra/production
-        run: terraform init
-
-      - name: Terraform validate
-        working-directory: infra/production
-        run: terraform validate
-
-      # We pass the new image URI to Terraform so the ECS task definition uses the new image.
-      - name: Terraform plan
+      - name: Apply Terraform and verify the rollout
         working-directory: infra/production
         env:
-          TF_VAR_image_url: ${{ env.IMAGE_URI }}
-          TF_VAR_version_tag: ${{ github.event.inputs.version_tag }}
-        run: terraform plan -out=production.plan
+          GH_TOKEN: ${{ github.token }}
+          TF_VAR_image_url: ${{ format('{0}/{1}@{2}', env.ECR_REGISTRY, env.ECR_REPOSITORY, steps.release.outputs.digest) }}
+          TF_VAR_version_tag: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          terraform init
+          terraform validate
+          terraform plan -out=tfplan
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo '::error::A newer commit is on main. Deploy its staged release.'
+            exit 1
+          fi
+          terraform apply tfplan
+          bash ../../scripts/verify_ecs_rollout.sh
+          curl --fail --silent --show-error --max-time 10 https://captcha-demo.app47.com/health_check
 
-      - name: Terraform apply
-        working-directory: infra/production
-        run: terraform apply -auto-approve production.plan
+      - name: Record the production deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_DIGEST: ${{ steps.release.outputs.digest }}
+        run: ruby scripts/captcha_demo_release.rb record-production

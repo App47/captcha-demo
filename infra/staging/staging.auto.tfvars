@@ -14,7 +14,6 @@ ecs_subnet_ids = [
 ]
 
 env_name             = "staging"
-image_url            = "883585999409.dkr.ecr.us-east-1.amazonaws.com/app47/captcha-demo:latest"
 zone_id              = "Z02768172R6QFAJA6KWK9"
 fqdn_name            = "captcha-demo.app47.net"
 rails_master_key_arn = "arn:aws:ssm:us-east-1:883585999409:parameter/captcha-demo/staging/rails_master_key"
