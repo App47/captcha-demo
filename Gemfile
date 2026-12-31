@@ -3,7 +3,7 @@ source "https://rubygems.org"
 ruby "3.4.13"
 
 gem "rails"
-gem "puma", "~> 7.2.1"
+gem "puma", "~> 7.2.3"
 gem "jwt"
 gem "faraday"
 gem "faraday-retry"
